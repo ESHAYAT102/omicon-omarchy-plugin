@@ -9,7 +9,7 @@ Omicon uses `imagemagick`, `desktop-file-utils`, `python`, `python-gobject`, and
 ## Install
 
 ```bash
-omarchy plugin add https://gitlab.eshayat.com/eshayat/omicon-omarchy-plugin.git --enable
+omarchy plugin add https://get.eshayat.com/omicon-omarchy-plugin.git --enable
 ```
 
 During local development, link this checkout instead:
