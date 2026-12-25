@@ -55,3 +55,31 @@ sed -i 's/^Name=.*/Name=My App/' "$desktop"
 run_icon revert test.app
 grep -q '^Name=My App$' "$desktop"
 grep -q '^Icon=old$' "$desktop"
+
+sed 's/$/\r/' "$test_dir/system/applications/test.app.desktop" >"$test_dir/crlf.desktop"
+cp "$test_dir/crlf.desktop" "$desktop"
+run_icon apply test.app '~/icon.ppm'
+run_icon list | grep -q '^test.app'
+run_icon revert test.app
+cmp "$test_dir/crlf.desktop" "$desktop"
+
+rm "$desktop"
+run_icon apply test.app '~/icon.ppm'
+printf '[Desktop Entry]\nName=Mine\nType=Application\nExec=true\nIcon=mine\n' >"$desktop"
+run_icon apply test.app '~/icon.ppm'
+run_icon revert test.app
+grep -q '^Icon=mine$' "$desktop"
+
+run_icon apply test.app '~/icon.ppm'
+cp "$desktop" "$test_dir/applied.desktop"
+mkdir "$test_dir/bin"
+for tool in awk mv; do
+  printf '#!/bin/bash\nexit 1\n' >"$test_dir/bin/$tool"
+  chmod +x "$test_dir/bin/$tool"
+  if PATH="$test_dir/bin:$PATH" run_icon revert test.app; then exit 1; fi
+  rm "$test_dir/bin/$tool"
+  cmp "$test_dir/applied.desktop" "$desktop"
+  test -z "$(find "$test_dir/share/applications" -name '*.desktop.*')"
+done
+run_icon revert test.app
+grep -q '^Icon=mine$' "$desktop"

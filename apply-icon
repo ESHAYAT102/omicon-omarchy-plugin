@@ -23,19 +23,20 @@ find_source() {
 }
 
 desktop_icon_line() {
-  awk '/^\[Desktop Entry\]$/ { desktop=1; next } /^\[/ { desktop=0 } desktop && /^Icon=/ { print; exit }' "$1"
+  awk '{ sub(/\r$/, "") } /^\[Desktop Entry\]$/ { desktop=1; next } /^\[/ { desktop=0 } desktop && /^Icon=/ { print; exit }' "$1"
 }
 
 desktop_icon() {
   local line
-  line=$(desktop_icon_line "$1")
+  line=$(desktop_icon_line "$1") || return
   printf '%s\n' "${line#Icon=}"
 }
 
 with_icon() {
   OMICON_ICON_LINE=$2 awk '
-    function emit_icon() { if (desktop && !seen && ENVIRON["OMICON_ICON_LINE"] != "") print ENVIRON["OMICON_ICON_LINE"] }
-    /^\[/ { emit_icon(); desktop = ($0 == "[Desktop Entry]"); seen = 0 }
+    function emit_icon() { if (desktop && !seen && ENVIRON["OMICON_ICON_LINE"] != "") print ENVIRON["OMICON_ICON_LINE"] eol }
+    { eol = /\r$/ ? "\r" : "" }
+    /^\[/ { emit_icon(); desktop = /^\[Desktop Entry\]\r?$/; seen = 0 }
     desktop && /^Icon=/ { emit_icon(); seen = 1; next }
     { print }
     END { emit_icon() }
@@ -43,13 +44,15 @@ with_icon() {
 }
 
 remember_original() {
-  local app_id=$1 target=$2 source=${3:-} hash record pristine
+  local app_id=$1 target=$2 source=${3:-} hash record pristine current=''
   hash=$(hash_for "$app_id")
   record="$state_dir/$hash"
-  [[ -f $record.id ]] && return
+  [[ ! -f $target ]] || current=$(desktop_icon "$target")
+  [[ -f $record.id && $current == "$icons_dir/$hash.png" ]] && return
   mkdir -p "$state_dir"
+  rm -f "$record.id" "$record.desktop" "$record.generated"
   if [[ -f $target ]]; then
-    if [[ $(desktop_icon "$target") == "$icons_dir/"* ]]; then
+    if [[ $current == "$icons_dir/"* ]]; then
       pristine=$(find_source "$app_id" "$target") || true
       if [[ -n $pristine ]]; then cp "$pristine" "$record.desktop"; else : >"$record.generated"; fi
     else
@@ -85,7 +88,7 @@ list_changes() {
 }
 
 apply_icon() {
-  local app_id=${1%.desktop} image=${2:-} source target icon hash tmp
+  local app_id=${1%.desktop} image=${2:-} source target icon hash
   valid_id "$app_id" || fail "Invalid application"
   [[ $image == '~/'* ]] && image="$HOME/${image#\~/}"
   [[ -f $image ]] || fail "Image not found"
@@ -109,7 +112,7 @@ apply_icon() {
 }
 
 revert_icon() {
-  local app_id=${1%.desktop} target hash record icon original_icon='' source='' baseline='' tmp
+  local app_id=${1%.desktop} target hash record icon original_icon='' source='' baseline=''
   valid_id "$app_id" || fail "Invalid application"
   target="$apps_dir/$app_id.desktop"
   remember_original "$app_id" "$target"
