@@ -22,23 +22,41 @@ find_source() {
   done < <(printf '%s\n' "$apps_dir" "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" "$HOME/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share /usr/share/omarchy | tr ':' '\n' | sed '/\/applications$/!s|$|/applications|')
 }
 
+desktop_icon_line() {
+  awk '/^\[Desktop Entry\]$/ { desktop=1; next } /^\[/ { desktop=0 } desktop && /^Icon=/ { print; exit }' "$1"
+}
+
 desktop_icon() {
-  awk '/^\[Desktop Entry\]$/ { desktop=1; next } /^\[/ { desktop=0 } desktop && /^Icon=/ { sub(/^Icon=/, ""); print; exit }' "$1"
+  local line
+  line=$(desktop_icon_line "$1")
+  printf '%s\n' "${line#Icon=}"
+}
+
+with_icon() {
+  OMICON_ICON_LINE=$2 awk '
+    function emit_icon() { if (desktop && !seen && ENVIRON["OMICON_ICON_LINE"] != "") print ENVIRON["OMICON_ICON_LINE"] }
+    /^\[/ { emit_icon(); desktop = ($0 == "[Desktop Entry]"); seen = 0 }
+    desktop && /^Icon=/ { emit_icon(); seen = 1; next }
+    { print }
+    END { emit_icon() }
+  ' "$1"
 }
 
 remember_original() {
-  local app_id=$1 target=$2 hash record pristine
+  local app_id=$1 target=$2 source=${3:-} hash record pristine
   hash=$(hash_for "$app_id")
   record="$state_dir/$hash"
   [[ -f $record.id ]] && return
   mkdir -p "$state_dir"
   if [[ -f $target ]]; then
     if [[ $(desktop_icon "$target") == "$icons_dir/"* ]]; then
-      pristine=$(find_source "$app_id" "$target")
+      pristine=$(find_source "$app_id" "$target") || true
       if [[ -n $pristine ]]; then cp "$pristine" "$record.desktop"; else : >"$record.generated"; fi
     else
       cp "$target" "$record.desktop"
     fi
+  elif [[ -n $source ]]; then
+    cp "$source" "$record.generated"
   else
     : >"$record.generated"
   fi
@@ -76,18 +94,13 @@ apply_icon() {
   source=$(find_source "$app_id") || fail "Application launcher not found"
   [[ -n $source ]] || fail "Application launcher not found"
   mkdir -p "$apps_dir" "$icons_dir"
-  remember_original "$app_id" "$target"
+  remember_original "$app_id" "$target" "$source"
   hash=$(hash_for "$app_id")
   icon="$icons_dir/$hash.png"
   magick "$image[0]" -resize '512x512>' "$icon"
   tmp=$(mktemp "${target}.XXXXXX")
   trap 'rm -f "$tmp"' EXIT
-  awk -v icon="$icon" '
-    /^\[/ { if (desktop && !seen) print "Icon=" icon; desktop = ($0 == "[Desktop Entry]"); seen = 0 }
-    desktop && /^Icon=/ { if (!seen) print "Icon=" icon; seen = 1; next }
-    { print }
-    END { if (desktop && !seen) print "Icon=" icon }
-  ' "$source" >"$tmp"
+  with_icon "$source" "Icon=$icon" >"$tmp"
   chmod --reference="$source" "$tmp"
   mv "$tmp" "$target"
   trap - EXIT
@@ -96,22 +109,38 @@ apply_icon() {
 }
 
 revert_icon() {
-  local app_id=${1%.desktop} target hash record tmp
+  local app_id=${1%.desktop} target hash record icon original_icon='' source='' baseline='' tmp
   valid_id "$app_id" || fail "Invalid application"
   target="$apps_dir/$app_id.desktop"
   remember_original "$app_id" "$target"
   hash=$(hash_for "$app_id")
   record="$state_dir/$hash"
-  if [[ -f $record.desktop ]]; then
-    tmp=$(mktemp "${target}.XXXXXX")
-    cp "$record.desktop" "$tmp"
-    mv "$tmp" "$target"
-  elif [[ -f $record.generated ]]; then
-    rm -f "$target"
-  else
-    fail "Original icon backup not found"
+  icon="$icons_dir/$hash.png"
+  if [[ -f $target && $(desktop_icon "$target") == "$icon" ]]; then
+    if [[ -f $record.desktop ]]; then
+      original_icon=$(desktop_icon_line "$record.desktop")
+    elif [[ -f $record.generated ]]; then
+      source=$(find_source "$app_id" "$target") || true
+      baseline=$source
+      [[ -s $record.generated ]] && baseline="$record.generated"
+      if [[ -n $baseline ]] && cmp -s <(with_icon "$target" '') <(with_icon "$baseline" ''); then
+        rm -f "$target"
+      elif [[ -n $source ]]; then
+        original_icon=$(desktop_icon_line "$source")
+      fi
+    else
+      fail "Original icon backup not found"
+    fi
   fi
-  rm -f "$icons_dir/$hash.png" "$record.id" "$record.desktop" "$record.generated"
+  if [[ -f $target && $(desktop_icon "$target") == "$icon" ]]; then
+    tmp=$(mktemp "${target}.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    with_icon "$target" "$original_icon" >"$tmp"
+    chmod --reference="$target" "$tmp"
+    mv "$tmp" "$target"
+    trap - EXIT
+  fi
+  rm -f "$icon" "$record.id" "$record.desktop" "$record.generated"
   update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
   printf 'Icon restored\n'
 }
